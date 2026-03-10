@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Matrix Probe Architecture</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        body { 
+            margin: 0; 
+            background-color: #050505; 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; 
+            overflow: hidden; 
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+        }
+        #app-container {
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        #toolbar {
+            height: 60px;
+            background: #111;
+            border-bottom: 1px solid #222;
+            display: flex;
+            align-items: center;
+            padding: 0 30px;
+            gap: 15px;
+            z-index: 10;
+            flex-shrink: 0;
+        }
+        .nav-button {
+            padding: 8px 16px;
+            border-radius: 8px;
+            border: 1px solid #333;
+            background: #1a1a1a;
+            color: #888;
+            cursor: pointer;
+            font-weight: 500;
+            transition: all 0.2s ease;
+            font-size: 13px;
+        }
+        .nav-button:hover {
+            background: #2a2a2a;
+            color: #fff;
+        }
+        .nav-button.active {
+            background: #007aff;
+            color: white;
+            border-color: #007aff;
+        }
+        #main-view {
+            flex: 1;
+            display: flex;
+            position: relative;
+            overflow: hidden;
+        }
+        #canvas-container {
+            flex: 1;
+            position: relative;
+            cursor: grab;
+        }
+        #overlay-ui {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 340px;
+            background: rgba(0,0,0,0.85);
+            border: 1px solid #007aff;
+            border-radius: 8px;
+            padding: 15px;
+            pointer-events: none;
+            color: #fff;
+        }
+        .math-display {
+            font-family: "serif";
+            font-style: italic;
+            background: #111;
+            padding: 10px;
+            margin-top: 10px;
+            border-radius: 4px;
+            color: #00d4ff;
+            font-size: 12px;
+            border-left: 3px solid #007aff;
+        }
+        #view-info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.8);
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-size: 12px;
+            color: #fff;
+            z-index: 5;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+    </style>
+</head>
+<body>
+    <div id="app-container">
+        <div id="toolbar">
+            <button class="nav-button active" onclick="setExplosion(0)">Assembled Handle</button>
+            <button class="nav-button" onclick="setExplosion(1)">Internal Schematic (Exploded)</button>
+        </div>
+        <div id="main-view">
+            <div id="canvas-container">
+                
+            </div>
+            
+        </div>
+    </div>
+    
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+    
+    <script>
+        let scene, camera, renderer, controls;
+        let probeGroup, components = {};
+        let scanVolumeGroup;
+        let targetExplosion = 0;
+        let currentExplosion = 0;
+
+        function init() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x020202);
+
+            camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.1, 1000);
+            camera.position.set(25, 12, 25);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            container.appendChild(renderer.domElement);
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.3));
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 1.0);
+            directionalLight.position.set(15, 25, 15);
+            scene.add(directionalLight);
+            
+            const blueFill = new THREE.PointLight(0x007aff, 2);
+            blueFill.position.set(-15, 5, 10);
+            scene.add(blueFill);
+
+            createProbeModel();
+            createScanVolume();
+
+            window.addEventListener('resize', onWindowResize, false);
+            onWindowResize();
+            animate();
+        }
+
+        function createProbeModel() {
+            probeGroup = new THREE.Group();
+            scene.add(probeGroup);
+
+            // 1. External Housing
+            const housingGeom = new THREE.CylinderGeometry(2.5, 3.2, 18, 32, 1, true);
+            housingGeom.rotateZ(Math.PI / 2);
+            const housingMat = new THREE.MeshPhongMaterial({ 
+                color: 0xffffff, 
+                side: THREE.DoubleSide, 
+                transparent: true, 
+                opacity: 0.15 
+            });
+            components.housing = new THREE.Mesh(housingGeom, housingMat);
+            components.housing.position.x = 2;
+            //probeGroup.add(components.housing);
+
+            // 2. 10x10 Matrix Transducer Array
+            components.transducer = new THREE.Group();
+            const gridCount = 10;
+            const totalWidth = 3.2;
+            const blockSize = totalWidth / gridCount;
+            
+            for(let i=0; i<gridCount; i++) {
+                for(let j=0; j<gridCount; j++) {
+                    const blockGeom = new THREE.BoxGeometry(blockSize * 0.85, blockSize * 0.85, 0.5);
+                    const blockMat = new THREE.MeshPhongMaterial({ color: 0x8b4513, shininess: 80 });
+                    const block = new THREE.Mesh(blockGeom, blockMat);
+                    block.position.set(-8.5, (i - (gridCount-1)/2) * blockSize, (j - (gridCount-1)/2) * blockSize);
+                    block.rotation.y = Math.PI/2;
+                    components.transducer.add(block);
+                }
+            }
+            probeGroup.add(components.transducer);
+
+            // 3. Ribbon Connections (Surface to Boards)
+            components.ribbons = new THREE.Group();
+            const ribbonMat = new THREE.MeshPhongMaterial({ 
+                color: 0xcc9900, 
+                transparent: true, 
+                opacity: 0.8,
+                side: THREE.DoubleSide
+            });
+            
+            for(let i=0; i<8; i++) {
+                const ribbonGeom = new THREE.PlaneGeometry(1, 0.4);
+                ribbonGeom.rotateY(Math.PI/2);
+                const ribbon = new THREE.Mesh(ribbonGeom, ribbonMat);
+                // Initial placement between transducer and ASIC stack
+                ribbon.position.set(-7.75, (Math.random()-0.5)*2, (Math.random()-0.5)*2);
+                components.ribbons.add(ribbon);
+            }
+            //probeGroup.add(components.ribbons);
+
+            // 4. Flex Circuit Connectors
+            components.flex = new THREE.Group();
+            const flexMat = new THREE.MeshPhongMaterial({ color: 0xcc9900, transparent: true, opacity: 0.9 });
+            for(let i=0; i<6; i++) {
+                const fGeom = new THREE.BoxGeometry(1.5, 2.5, 0.05);
+                const f = new THREE.Mesh(fGeom, flexMat);
+                f.position.set(-7, 0, (i - 2.5) * 0.7);
+                f.rotation.y = Math.PI/2;
+                components.flex.add(f);
+            }
+            //probeGroup.add(components.flex);
+
+            // 5. ASIC Stack
+            components.asicStack = new THREE.Group();
+            for(let i=0; i<6; i++) {
+                const layer = new THREE.Group();
+                const pcbGeom = new THREE.BoxGeometry(7, 3, 0.12);
+                const pcbMat = new THREE.MeshPhongMaterial({ color: 0x1a1a1a }); 
+                const pcb = new THREE.Mesh(pcbGeom, pcbMat);
+                layer.add(pcb);
+
+                for(let c=0; c<4; c++) {
+                    const chipGeom = new THREE.BoxGeometry(1.2, 1.0, 0.18);
+                    const chipMat = new THREE.MeshPhongMaterial({ color: 0x333333 });
+                    const chip = new THREE.Mesh(chipGeom, chipMat);
+                    chip.position.set((c - 1.5) * 1.6, 0.4, 0.15);
+                    layer.add(chip);
+                }
+                
+                layer.position.z = (i - 2.5) * 0.7;
+                components.asicStack.add(layer);
+            }
+            components.asicStack.position.x = -1;
+            probeGroup.add(components.asicStack);
+
+            // 6. System Cables
+            components.cables = new THREE.Group();
+            const cableMat = new THREE.MeshPhongMaterial({ color: 0x222222 });
+            for(let i=0; i<12; i++) {
+                const cableGeom = new THREE.CylinderGeometry(0.06, 0.06, 6, 8);
+                const cable = new THREE.Mesh(cableGeom, cableMat);
+                cable.rotation.z = Math.PI / 2;
+                cable.position.set(6, (Math.random() - 0.5) * 2.5, (Math.random() - 0.5) * 2.5);
+                components.cables.add(cable);
+            }
+            //probeGroup.add(components.cables);
+
+
+            // probe Model
+            const objLoader = new THREE.OBJLoader();
+            objLoader.load('./assets/probe/ProbeGEGeom.obj', (object) => {
+                const textureLoader = new THREE.TextureLoader();
+                const probeMat = new THREE.MeshPhongMaterial({ 
+                    map: textureLoader.load('./assets/probe/ProbeColor.png'),
+                      flatShading: false, transparent: true, opacity: 0.4
+                });
+                object.traverse((child) => { if (child.isMesh) child.material = probeMat; });
+                object.rotation.set(Math.PI/2,0, Math.PI/2); 
+                object.scale.set(0.24, 0.24, 0.24); 
+                object.position.set(-9, 0.23, 0 ); 
+                
+                scene.add(object);
+            });
+
+        }
+
+        function createScanVolume() {
+            scanVolumeGroup = new THREE.Group();
+            scene.add(scanVolumeGroup);
+
+            const lineCount = 10;
+            const length = 12;
+            const spread = 8;
+            const originX = -8.5; 
+            
+            for(let i = 0; i < lineCount; i++) {
+                for(let j = 0; j < lineCount; j++) {
+                    const ySpread = ((i / (lineCount-1)) - 0.5) * spread;
+                    const zSpread = ((j / (lineCount-1)) - 0.5) * spread;
+                    
+                    const lineGeom = new THREE.CylinderGeometry(0.02, 0.06, length, 4);
+                    lineGeom.translate(0, length/2, 0); 
+                    lineGeom.rotateZ(Math.PI / 2); 
+
+                    const color = (i + j) % 2 === 0 ? 0x007aff : 0xffcc00;
+                    const lineMat = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.6 });
+                    
+                    const line = new THREE.Mesh(lineGeom, lineMat);
+                    
+                    const pivot = new THREE.Group();
+                    pivot.position.set(originX, 0, 0);
+                    pivot.add(line);
+                    
+                    pivot.rotation.z = Math.atan2(ySpread, length);
+                    pivot.rotation.y = -Math.atan2(zSpread, length);
+                    
+                    scanVolumeGroup.add(pivot);
+
+                    const dotGeom = new THREE.SphereGeometry(0.12, 8, 8);
+                    const dot = new THREE.Mesh(dotGeom, lineMat);
+                    dot.position.set(-length, 0, 0);
+                    pivot.add(dot);
+                }
+            }
+        }
+
+        function onWindowResize() {
+            const container = document.getElementById('canvas-container');
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        function setExplosion(val) {
+            targetExplosion = val;
+            document.querySelectorAll('.nav-button').forEach((btn, idx) => {
+                btn.classList.toggle('active', idx === val);
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            currentExplosion += (targetExplosion - currentExplosion) * 0.08;
+
+            // Component Transitions
+            components.housing.material.opacity = 0.15 - (currentExplosion * 0.12);
+            
+            // Transducer moves forward
+            components.transducer.position.x = -currentExplosion * 5;
+            
+            // Flex and Ribbon stretching logic
+            components.flex.position.x = -currentExplosion * 2.5;
+            
+            // Scale and position the ribbons to span the gap between transducer and ASICs
+            components.ribbons.children.forEach((ribbon, i) => {
+                const transX = -8.5 + (components.transducer.position.x);
+                const asicX = -4.5; // Fixed relative start of ASIC stack
+                const gap = asicX - transX;
+                
+                ribbon.scale.z = 1 + (currentExplosion * 3); // Stretch the connection
+                ribbon.position.x = transX + (gap / 2);
+            });
+
+            components.asicStack.children.forEach((layer, i) => {
+                const offset = (i - 2.5);
+                layer.position.z = (offset * 0.7) + (currentExplosion * offset * 3);
+            });
+            
+            components.cables.position.x = currentExplosion * 6;
+
+            if (scanVolumeGroup) {
+                scanVolumeGroup.position.x = components.transducer.position.x;
+            }
+
+            if(controls) controls.update();
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>

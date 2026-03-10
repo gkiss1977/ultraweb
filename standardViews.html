@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Tri-Plane & Bi-Plane Ultrasound - Fixed</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; }
+        #info {
+            position: absolute; top: 20px; width: 100%; text-align: center;
+            color: #00ffcc; font-family: 'Segoe UI', sans-serif; pointer-events: none;
+            text-transform: uppercase; letter-spacing: 2px;
+        }
+        #controls {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 10px; z-index: 10; flex-wrap: wrap; justify-content: center;
+        }
+        .btn {
+            background: rgba(0, 255, 204, 0.1);
+            color: #00ffcc;
+            border: 1px solid #00ffcc;
+            padding: 10px 15px;
+            cursor: pointer;
+            font-family: 'Segoe UI', sans-serif;
+            text-transform: uppercase;
+            font-size: 11px;
+            transition: all 0.3s;
+        }
+        .btn:hover { background: rgba(0, 255, 204, 0.3); }
+        .btn.active { background: rgba(255, 51, 102, 0.2); border-color: #ff3366; color: #ff3366; }
+        .mode-btn { background: rgba(255, 204, 0, 0.1); border-color: #ffcc00; color: #ffcc00; }
+        .save-btn { background: #00ffcc; color: #050505; font-weight: bold; border: none; }
+    </style>
+</head>
+<body>
+    <div id="info">Ultrasound Imaging Mode<br><span id="mode-text">Tri-Plane View</span></div>
+    
+    <div id="controls">
+        <button id="togMode" class="btn mode-btn" onclick="toggleViewMode()">Switch to Bi-Plane</button>
+        <button id="togLAX" class="btn" onclick="toggleLAX()">Hide Long-Axis</button>
+        <button id="togSAX" class="btn" onclick="toggleSAX()">Hide Short-Axis</button>
+        <button class="btn save-btn" onclick="saveImage()">Save Render</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+
+    <script>
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        camera.position.set(12, 5, 15);
+        controls.enableDamping = true;
+
+        // Configuration
+        const radius = 9; // Increased size
+        const scanAngle = Math.PI / 2.1; // Wider sector (~85 degrees)
+
+        // Groups
+        const triPlaneGroup = new THREE.Group();
+        const biPlaneGroup = new THREE.Group();
+        const saxGroup = new THREE.Group();
+        biPlaneGroup.visible = false;
+        scene.add(triPlaneGroup, biPlaneGroup, saxGroup);
+
+        // Lighting
+        scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
+        dirLight.position.set(5, 10, 5);
+        scene.add(dirLight);
+
+        // --- FIXED SECTOR CREATION ---
+        function createSector(color, rotationY) {
+            const group = new THREE.Group();
+            
+            // Fixed Geometry: Starting from -scanAngle/2 - Math.PI/2 to orient "down" correctly
+            const planeGeo = new THREE.RingGeometry(0.01, radius, 40, 1, -scanAngle/2 - Math.PI/2, scanAngle);
+            const plane = new THREE.Mesh(
+                planeGeo,
+                new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false })
+            );
+            
+            // Perimeter Line logic fixed to match the "downward" orientation
+            const points = [];
+            const startAngle = -scanAngle/2 - Math.PI/2;
+            points.push(new THREE.Vector3(0, 0, 0));
+            for(let j = 0; j <= 40; j++) {
+                const theta = startAngle + (j / 40) * scanAngle;
+                points.push(new THREE.Vector3(Math.cos(theta) * radius, Math.sin(theta) * radius, 0));
+            }
+            points.push(new THREE.Vector3(0, 0, 0));
+            
+            const line = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(points), 
+                new THREE.LineBasicMaterial({ color: color, opacity: 0.5, transparent: true })
+            );
+            
+            group.add(plane, line);
+            group.rotation.y = rotationY;
+            return group;
+        }
+
+        // Generate Tri-Planes (0, 60, 120 degrees)
+        const triColors = [0x00ffcc, 0xffcc00, 0xff3366];
+        [0, Math.PI/3, (2*Math.PI)/3].forEach((rot, i) => {
+            triPlaneGroup.add(createSector(triColors[i], rot));
+        });
+
+        // Generate Bi-Planes (0, 90 degrees)
+        const biColors = [0x00ffcc, 0xff3366];
+        [0, Math.PI/2].forEach((rot, i) => {
+            biPlaneGroup.add(createSector(biColors[i], rot));
+        });
+
+        // Short Axis (SAX) Rectangles - Adjusted for larger sector
+        for (let i = 1; i <= 9; i++) {
+            const depth = radius / 6 + (radius / 12) * i;
+            const widthAtDepth = 2+depth*0.6 * Math.sin(scanAngle / 2) * 2;
+            const rectMesh = new THREE.Mesh(
+                new THREE.PlaneGeometry(widthAtDepth, widthAtDepth),
+                new THREE.MeshBasicMaterial({ color: 0x55aaff, transparent: true, opacity: 0.05, side: THREE.DoubleSide, depthWrite: false })
+            );
+            rectMesh.position.y = -depth*0.8;
+            rectMesh.rotation.x = Math.PI / 2;
+            
+            const border = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(-widthAtDepth/2, -widthAtDepth/2, 0), new THREE.Vector3(widthAtDepth/2, -widthAtDepth/2, 0),
+                    new THREE.Vector3(widthAtDepth/2, widthAtDepth/2, 0), new THREE.Vector3(-widthAtDepth/2, widthAtDepth/2, 0),
+                    new THREE.Vector3(-widthAtDepth/2, -widthAtDepth/2, 0)
+                ]), 
+                new THREE.LineBasicMaterial({ color: 0x55aaff, opacity: 0.3, transparent: true })
+            );
+            rectMesh.add(border);
+            saxGroup.add(rectMesh);
+        }
+
+        // Probe
+        const probeGroup = new THREE.Group();
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 2.5, 32), new THREE.MeshPhongMaterial({ color: 0x333333 }));
+        handle.position.y = 1.25;
+        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.45, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshPhongMaterial({ color: 0x111111 }));
+        tip.rotation.x = Math.PI;
+        probeGroup.add(handle, tip);
+        scene.add(probeGroup);
+
+        // Heart Model
+        const objLoader = new THREE.OBJLoader();
+        objLoader.load('./assets/heart/heart.obj', (object) => {
+            const textureLoader = new THREE.TextureLoader();
+            const heartMat = new THREE.MeshPhongMaterial({ 
+                map: textureLoader.load('./assets/heart/Heart_tex.png'),
+                normalMap: textureLoader.load('./assets/heart/normalMap1.png'),
+                side: THREE.DoubleSide, shininess: 30
+            });
+            object.traverse((child) => { if (child.isMesh) child.material = heartMat; });
+            object.rotation.set(Math.PI*0.97, Math.PI, -Math.PI*0.1); 
+            object.scale.set(0.012, 0.012, 0.012); // Scaled up slightly for larger sector
+            object.position.set(-0.3, -7, 0); 
+            scene.add(object);
+        });
+
+        // UI Logic
+        let isTriPlane = true;
+        let laxVisible = true;
+
+        function toggleViewMode() {
+            isTriPlane = !isTriPlane;
+            triPlaneGroup.visible = isTriPlane && laxVisible;
+            biPlaneGroup.visible = !isTriPlane && laxVisible;
+            document.getElementById('togMode').innerHTML = isTriPlane ? "Switch to Bi-Plane" : "Switch to Tri-Plane";
+            document.getElementById('mode-text').innerHTML = isTriPlane ? "Tri-Plane View" : "Bi-Plane View";
+        }
+
+        function toggleLAX() {
+            laxVisible = !laxVisible;
+            triPlaneGroup.visible = isTriPlane && laxVisible;
+            biPlaneGroup.visible = !isTriPlane && laxVisible;
+            const btn = document.getElementById('togLAX');
+            btn.innerHTML = laxVisible ? "Hide Long-Axis" : "Show Long-Axis";
+            btn.classList.toggle('active', !laxVisible);
+        }
+
+        function toggleSAX() {
+            saxGroup.visible = !saxGroup.visible;
+            const btn = document.getElementById('togSAX');
+            btn.innerHTML = saxGroup.visible ? "Hide Short-Axis" : "Show Short-Axis";
+            btn.classList.toggle('active', !saxGroup.visible);
+        }
+
+        function saveImage() {
+            renderer.render(scene, camera);
+            const link = document.createElement('a');
+            link.download = 'ultrasound_view.png';
+            link.href = renderer.domElement.toDataURL('image/png');
+            link.click();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Ultrasound Volume Visualization</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/MTLLoader.js"></script>
+    <style>
+        body { 
+            margin: 0; 
+            background-color: #111; 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; 
+            overflow: hidden; 
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+        }
+        #app-container {
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        #toolbar {
+            height: 60px;
+            background: #1a1a1a;
+            border-bottom: 1px solid #333;
+            display: flex;
+            align-items: center;
+            padding: 0 30px;
+            gap: 15px;
+            z-index: 10;
+            flex-shrink: 0;
+        }
+        .nav-button {
+            padding: 8px 16px;
+            border-radius: 8px;
+            border: 1px solid #444;
+            background: #2a2a2a;
+            color: #ccc;
+            cursor: pointer;
+            font-weight: 500;
+            transition: all 0.2s ease;
+            font-size: 13px;
+        }
+        .nav-button:hover {
+            background: #3a3a3a;
+            color: #fff;
+        }
+        .nav-button.active {
+            background: #007aff;
+            color: white;
+            border-color: #007aff;
+        }
+        .save-button {
+            margin-left: auto;
+            background: #34c759;
+            color: white;
+            border: none;
+        }
+        .save-button:hover {
+            background: #28a745;
+        }
+        #main-view {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+            overflow: hidden;
+        }
+        #canvas-container {
+            flex: 1;
+            position: relative;
+            cursor: grab;
+            min-height: 0;
+        }
+        #ecg-container {
+            height: 180px;
+            width: 100%;
+            background: #000b1e;
+            border-top: 2px solid #1a2a44;
+            display: block; 
+            pointer-events: none;
+            overflow: hidden;
+            box-shadow: 0 -4px 20px rgba(0,0,0,0.5);
+            flex-shrink: 0;
+        }
+        #ecg-canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        #view-info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.6);
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 13px;
+            color: #fff;
+            pointer-events: none;
+            z-index: 5;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        #controls-hint {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            font-size: 11px;
+            color: #666;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="app-container">
+        <div id="toolbar">
+            <button class="nav-button active" onclick="setView('full')">Full Volume</button>
+            <button class="nav-button" onclick="setView('live')">Live 3D</button>
+            <button class="nav-button" onclick="setView('zoom')">Live 3D Zoom</button>
+            <button class="nav-button save-button" onclick="saveScreenshot()">Save Image</button>
+        </div>
+        <div id="main-view">
+            <div id="canvas-container">
+                <div id="view-info">Mode: Full Volume</div>
+                <div id="controls-hint">Drag to rotate • Scroll to zoom</div>
+            </div>
+            <div id="ecg-container">
+                <canvas id="ecg-canvas"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let scene, camera, renderer, clock, controls;
+        let fullGroup, liveGroup, zoomGroup, heartModel;
+        let currentMode = 'full';
+        
+        const ecgCanvas = document.getElementById('ecg-canvas');
+        const ecgCtx = ecgCanvas.getContext('2d');
+        const sectorColors = ['#9cc6e6', '#f19584', '#abd8a6', '#eebcdf'];
+
+        function createSolidSector(radiusInner, radiusOuter, phiStart, phiLength, thetaStart, thetaLength, color, opacity) {
+            const group = new THREE.Group();
+            const mat = new THREE.MeshPhongMaterial({ 
+                color: color, 
+                transparent: true, 
+                opacity: opacity, 
+                side: THREE.DoubleSide,
+                flatShading: false
+            });
+
+            const outerGeom = new THREE.SphereGeometry(radiusOuter, 32, 32, phiStart, phiLength, thetaStart, thetaLength);
+            group.add(new THREE.Mesh(outerGeom, mat));
+
+            if (radiusInner > 0) {
+                const innerGeom = new THREE.SphereGeometry(radiusInner, 32, 32, phiStart, phiLength, thetaStart, thetaLength);
+                group.add(new THREE.Mesh(innerGeom, mat));
+            }
+
+            const segments = 32;
+            const buildSideCap = (phi) => {
+                const geom = new THREE.BufferGeometry();
+                const vertices = [];
+                for (let i = 0; i < segments; i++) {
+                    const t1 = thetaStart + (i / segments) * thetaLength;
+                    const t2 = thetaStart + ((i + 1) / segments) * thetaLength;
+                    const p1Inner = getPos(radiusInner, phi, t1);
+                    const p1Outer = getPos(radiusOuter, phi, t1);
+                    const p2Inner = getPos(radiusInner, phi, t2);
+                    const p2Outer = getPos(radiusOuter, phi, t2);
+                    vertices.push(p1Inner.x, p1Inner.y, p1Inner.z, p1Outer.x, p1Outer.y, p1Outer.z, p2Outer.x, p2Outer.y, p2Outer.z);
+                    vertices.push(p1Inner.x, p1Inner.y, p1Inner.z, p2Outer.x, p2Outer.y, p2Outer.z, p2Inner.x, p2Inner.y, p2Inner.z);
+                }
+                geom.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+                geom.computeVertexNormals();
+                return new THREE.Mesh(geom, mat);
+            };
+
+            const buildArcCap = (theta) => {
+                const geom = new THREE.BufferGeometry();
+                const vertices = [];
+                for (let i = 0; i < segments; i++) {
+                    const p1 = phiStart + (i / segments) * phiLength;
+                    const p2 = phiStart + ((i + 1) / segments) * phiLength;
+                    const p1Inner = getPos(radiusInner, p1, theta);
+                    const p1Outer = getPos(radiusOuter, p1, theta);
+                    const p2Inner = getPos(radiusInner, p2, theta);
+                    const p2Outer = getPos(radiusOuter, p2, theta);
+                    vertices.push(p1Inner.x, p1Inner.y, p1Inner.z, p1Outer.x, p1Outer.y, p1Outer.z, p2Outer.x, p2Outer.y, p2Outer.z);
+                    vertices.push(p1Inner.x, p1Inner.y, p1Inner.z, p2Outer.x, p2Outer.y, p2Outer.z, p2Inner.x, p2Inner.y, p2Inner.z);
+                }
+                geom.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+                geom.computeVertexNormals();
+                return new THREE.Mesh(geom, mat);
+            }
+
+            group.add(buildSideCap(phiStart));
+            group.add(buildSideCap(phiStart + phiLength));
+            group.add(buildArcCap(thetaStart));
+            group.add(buildArcCap(thetaStart + thetaLength));
+            return group;
+        }
+
+        function getPos(r, p, t) {
+            return new THREE.Vector3(
+                -r * Math.sin(t) * Math.cos(p),
+                r * Math.cos(t),
+                r * Math.sin(t) * Math.sin(p)
+            );
+        }
+
+        function drawECG() {
+            const w = ecgCanvas.width;
+            const h = ecgCanvas.height;
+            ecgCtx.clearRect(0, 0, w, h);
+
+            ecgCtx.strokeStyle = '#0a1a33';
+            ecgCtx.lineWidth = 1;
+            const gridSize = 40;
+            for(let x = 0; x < w; x += gridSize) {
+                ecgCtx.beginPath(); ecgCtx.moveTo(x, 0); ecgCtx.lineTo(x, h); ecgCtx.stroke();
+            }
+            for(let y = 0; y < h; y += gridSize) {
+                ecgCtx.beginPath(); ecgCtx.moveTo(0, y); ecgCtx.lineTo(w, y); ecgCtx.stroke();
+            }
+
+            const centerY = h * 0.55; 
+            const numSegments = currentMode === 'full' ? 4 : 1;
+            const segmentWidth = w / numSegments;
+
+            for (let i = 0; i < numSegments; i++) {
+                ecgCtx.beginPath();
+                ecgCtx.strokeStyle = currentMode === 'full' ? sectorColors[3-i] : sectorColors[0];
+                ecgCtx.lineWidth = 3;
+                ecgCtx.lineJoin = 'round';
+                ecgCtx.lineCap = 'round';
+                ecgCtx.shadowBlur = 10;
+                ecgCtx.shadowColor = ecgCtx.strokeStyle;
+
+                const startX = i * segmentWidth;
+                
+                for (let x = 0; x < segmentWidth; x++) {
+                    const t = x / segmentWidth;
+                    let yOffset = 0;
+                    if (t > 0.05 && t < 0.15) {
+                        yOffset = -Math.sin((t - 0.05) / 0.1 * Math.PI) * 12;
+                    } else if (t >= 0.20 && t < 0.23) {
+                        yOffset = (t - 0.20) / 0.03 * 15;
+                    } else if (t >= 0.23 && t < 0.27) {
+                        yOffset = 15 - ((t - 0.23) / 0.04 * 110); 
+                    } else if (t >= 0.27 && t < 0.31) {
+                        yOffset = -95 + ((t - 0.27) / 0.04 * 125);
+                    } else if (t >= 0.31 && t < 0.35) {
+                        yOffset = 30 - ((t - 0.31) / 0.04 * 30);
+                    } else if (t > 0.45 && t < 0.65) {
+                        yOffset = -Math.sin((t - 0.45) / 0.2 * Math.PI) * 22;
+                    } else if (t > 0.70 && t < 0.85) {
+                        yOffset = -Math.sin((t - 0.70) / 0.15 * Math.PI) * 4;
+                    }
+                    const px = startX + x;
+                    const py = centerY + yOffset;
+                    if (x === 0) ecgCtx.moveTo(px, py);
+                    else ecgCtx.lineTo(px, py);
+                }
+                ecgCtx.stroke();
+            }
+            
+            ecgCtx.shadowBlur = 0;
+            if (currentMode === 'full') {
+                ecgCtx.fillStyle = 'rgba(255,255,255,0.15)';
+                for(let i=1; i<4; i++) {
+                    ecgCtx.fillRect(i * segmentWidth - 1, 0, 2, h);
+                }
+            }
+            
+            ecgCtx.fillStyle = 'rgba(255,255,255,0.4)';
+            ecgCtx.font = 'bold 12px sans-serif';
+            const label = currentMode === 'full' ? 'ECG GATED ACQUISITION (4 CYCLES)' : 'REAL-TIME ECG (SINGLE CYCLE)';
+            ecgCtx.fillText(label, 20, 30);
+        }
+
+        function createFallback() {
+            if (heartModel) scene.remove(heartModel);
+            // Smaller geometry to ensure it fits within the sector volume
+            const geometry = new THREE.SphereGeometry(2.0, 32, 32);
+            const material = new THREE.MeshPhongMaterial({ 
+                color: 0x8b0000, 
+                shininess: 100,
+                emissive: 0x220000 
+            });
+            heartModel = new THREE.Mesh(geometry, material);
+            // Position adjusted to be inside the center of the sector arc
+            heartModel.position.set(0, 5, 0);
+            scene.add(heartModel);
+        }
+
+        function loadHeartModel() {
+           // Probe
+        const probeGroup = new THREE.Group();
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 2.5, 32), new THREE.MeshPhongMaterial({ color: 0x333333 }));
+        handle.rotation.z = -Math.PI/2
+        handle.position.x = 1.25;
+        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.45, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshPhongMaterial({ color: 0x111111 }));
+        tip.rotation.z = Math.PI/2;
+        probeGroup.add(handle, tip);
+        scene.add(probeGroup);
+
+        // Heart Model
+        const objLoader = new THREE.OBJLoader();
+        objLoader.load('./assets/heart/heart.obj', (object) => {
+            const textureLoader = new THREE.TextureLoader();
+            const heartMat = new THREE.MeshPhongMaterial({ 
+                map: textureLoader.load('./assets/heart/Heart_tex.png'),
+                normalMap: textureLoader.load('./assets/heart/normalMap1.png'),
+                side: THREE.DoubleSide, shininess: 30
+            });
+            object.traverse((child) => { if (child.isMesh) child.material = heartMat; });
+            object.rotation.x = -Math.PI/2
+            object.rotation.z = Math.PI/2*0.9
+            //object.rotation.set(Math.PI, Math.PI, -Math.PI*0.1); 
+            object.scale.set(0.016, 0.016, 0.016); // Scaled up slightly for larger sector
+            object.position.set(-9, 1, 0.5); 
+            scene.add(object);
+        });
+
+        }
+
+        function init() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x000000);
+
+            camera = new THREE.PerspectiveCamera(35, container.clientWidth / container.clientHeight, 0.1, 1000);
+            camera.position.set(0, 8, 24);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            container.appendChild(renderer.domElement);
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.target.set(0, 5, 0);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+            const mainLight = new THREE.PointLight(0xffffff, 0.8);
+            mainLight.position.set(10, -10, 10);
+            scene.add(mainLight);
+            
+            const fillLight = new THREE.PointLight(0x007aff, 0.3);
+            fillLight.position.set(-10, 5, -5);
+            scene.add(fillLight);
+
+            // Transducer Geometry Constants
+            const radius = 9;
+            const phiStart = -Math.PI/6;
+            const phiLen = Math.PI/6*2;
+            const thetaStart = Math.PI/4+Math.PI/8;
+            const thetaLen = Math.PI/8*2;
+
+            const wireGeom = new THREE.SphereGeometry(radius, 12, 12, phiStart, phiLen, thetaStart, thetaLen);
+            const boundingBox = new THREE.LineSegments(new THREE.WireframeGeometry(wireGeom));
+            boundingBox.material.color.setHex(0x444444);
+            boundingBox.material.transparent = true;
+            boundingBox.material.opacity = 0.5;
+            scene.add(boundingBox);
+
+            const lineMat = new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.6 });
+            const origin = new THREE.Vector3(0, 0, 0);
+            const corners = [
+                getPos(radius, phiStart, thetaStart),
+                getPos(radius, phiStart + phiLen, thetaStart),
+                getPos(radius, phiStart, thetaStart + thetaLen),
+                getPos(radius, phiStart + phiLen, thetaStart + thetaLen)
+            ];
+            corners.forEach(corner => {
+                const geom = new THREE.BufferGeometry().setFromPoints([origin, corner]);
+                scene.add(new THREE.Line(geom, lineMat));
+            });
+
+            // Volumetric Groups
+            fullGroup = new THREE.Group();
+            const sliceAngle = phiLen / 4;
+            const opac = 0.4
+            sectorColors.forEach((color, i) => {
+                fullGroup.add(createSolidSector(0, 8.8, phiStart + (i * sliceAngle), sliceAngle, thetaStart, thetaLen, color, opac));
+            });
+            scene.add(fullGroup);
+
+            liveGroup = new THREE.Group();
+            liveGroup.add(createSolidSector(0, 8.8, -sliceAngle*1.4/2, sliceAngle*1.4, thetaStart, thetaLen, sectorColors[0], opac));
+            scene.add(liveGroup);
+
+            zoomGroup = new THREE.Group();
+            const zs = createSolidSector(5.0, 7.5, -sliceAngle, sliceAngle * 2, Math.PI/3, Math.PI/4, sectorColors[0], opac);
+            zs.position.y = -0.5;
+            zoomGroup.add(zs);
+            scene.add(zoomGroup);
+
+            loadHeartModel();
+            setView('full');
+            
+            window.addEventListener('resize', onWindowResize, false);
+            onWindowResize();
+            animate();
+        }
+
+        window.setView = function(mode) {
+            currentMode = mode;
+            document.querySelectorAll('.nav-button').forEach(btn => {
+                if(!btn.classList.contains('save-button')) {
+                    btn.classList.toggle('active', btn.innerText.toLowerCase().includes(mode));
+                }
+            });
+            const info = document.getElementById('view-info');
+            if (info) info.innerText = "Mode: " + (mode === 'full' ? 'Full Volume' : mode === 'live' ? 'Live 3D' : 'Live 3D Zoom');
+            
+            if(fullGroup) fullGroup.visible = (mode === 'full');
+            if(liveGroup) liveGroup.visible = (mode === 'live');
+            if(zoomGroup) zoomGroup.visible = (mode === 'zoom');
+            
+            onWindowResize();
+        };
+
+        window.saveScreenshot = function() {
+            const combinedCanvas = document.createElement('canvas');
+            const mainCanvas = renderer.domElement;
+            combinedCanvas.width = mainCanvas.width;
+            combinedCanvas.height = mainCanvas.height + ecgCanvas.height;
+            const ctx = combinedCanvas.getContext('2d');
+            ctx.drawImage(mainCanvas, 0, 0);
+            ctx.drawImage(ecgCanvas, 0, mainCanvas.height);
+            const link = document.createElement('a');
+            link.download = `ultrasound_${currentMode}_${Date.now()}.png`;
+            link.href = combinedCanvas.toDataURL('image/png');
+            link.click();
+        };
+
+        function onWindowResize() {
+            const container = document.getElementById('canvas-container');
+            if (!container || !renderer || !camera) return;
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            const ecgRect = document.getElementById('ecg-container').getBoundingClientRect();
+            ecgCanvas.width = ecgRect.width * window.devicePixelRatio;
+            ecgCanvas.height = ecgRect.height * window.devicePixelRatio;
+            drawECG();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if(controls) controls.update();
+            drawECG();
+            
+            /*if (heartModel) {
+                const pulse = 1 + Math.sin(Date.now() * 0.005) * 0.03;
+                if (heartModel.geometry && heartModel.geometry.type === "SphereGeometry") {
+                    heartModel.scale.set(pulse, pulse, pulse);
+                } else {
+                    // For the loaded OBJ, apply pulse to existing scale
+                    const baseScale = 0.08;
+                    heartModel.scale.set(baseScale * pulse, baseScale * pulse, baseScale * pulse);
+                }
+            }*/
+            
+            if(renderer && scene && camera) renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
